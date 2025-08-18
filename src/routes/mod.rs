@@ -23,5 +23,5 @@ impl RootApi {
 }
 
 pub fn api() -> impl OpenApi {
-    (RootApi, collections::CollectionsApi, entries::EntriesApi)
+    (RootApi, collections::CollectionsApi, entries::api())
 }
