@@ -26,12 +26,12 @@ pub enum DataTypes {
     Number,
     #[sea_orm(string_value = "relation")]
     Relation,
-    #[sea_orm(string_value = "relation_many")]
-    RelationMany,
     #[sea_orm(string_value = "date_time")]
     DateTime,
     #[sea_orm(string_value = "text_list")]
     TextList,
     #[sea_orm(string_value = "number_list")]
     NumberList,
+    #[sea_orm(string_value = "object")]
+    Object,
 }

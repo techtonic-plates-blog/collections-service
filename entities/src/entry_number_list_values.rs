@@ -4,17 +4,17 @@ use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};
 
 #[derive(
-    Clone, Debug, PartialEq, DeriveEntityModel, Eq, Serialize, Deserialize, poem_openapi :: Object,
+    Clone, Debug, PartialEq, DeriveEntityModel, Serialize, Deserialize, poem_openapi :: Object,
 )]
-#[sea_orm(table_name = "entry_fields")]
-#[oai(rename = "EntryFields")]
+#[sea_orm(table_name = "entry_number_list_values")]
+#[oai(rename = "EntryNumberListValues")]
 pub struct Model {
     #[sea_orm(primary_key, auto_increment = false)]
-    pub id: Uuid,
     pub entry_id: Uuid,
+    #[sea_orm(primary_key, auto_increment = false)]
     pub field_id: Uuid,
-    pub value: Json,
     pub created_at: DateTime,
+    pub value: Option<Vec<f64>>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

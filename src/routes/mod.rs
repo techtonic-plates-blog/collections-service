@@ -2,7 +2,6 @@
 use poem_openapi::{OpenApi, Tags};
 
 mod collections;
-mod entries;
 
 
 #[derive(Debug, Tags)]
@@ -23,5 +22,5 @@ impl RootApi {
 }
 
 pub fn api() -> impl OpenApi {
-    (RootApi, collections::CollectionsApi, entries::api())
+    (RootApi, collections::api())
 }

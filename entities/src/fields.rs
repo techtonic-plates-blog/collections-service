@@ -28,8 +28,24 @@ pub enum Relation {
         on_delete = "Cascade"
     )]
     Collections,
-    #[sea_orm(has_many = "super::entry_fields::Entity")]
-    EntryFields,
+    #[sea_orm(has_many = "super::entry_boolean_values::Entity")]
+    EntryBooleanValues,
+    #[sea_orm(has_many = "super::entry_date_time_values::Entity")]
+    EntryDateTimeValues,
+    #[sea_orm(has_many = "super::entry_number_list_values::Entity")]
+    EntryNumberListValues,
+    #[sea_orm(has_many = "super::entry_number_values::Entity")]
+    EntryNumberValues,
+    #[sea_orm(has_many = "super::entry_object_values::Entity")]
+    EntryObjectValues,
+    #[sea_orm(has_many = "super::entry_relation_values::Entity")]
+    EntryRelationValues,
+    #[sea_orm(has_many = "super::entry_text_list_values::Entity")]
+    EntryTextListValues,
+    #[sea_orm(has_many = "super::entry_text_values::Entity")]
+    EntryTextValues,
+    #[sea_orm(has_many = "super::entry_typst_text_values::Entity")]
+    EntryTypstTextValues,
 }
 
 impl Related<super::collections::Entity> for Entity {
@@ -38,9 +54,57 @@ impl Related<super::collections::Entity> for Entity {
     }
 }
 
-impl Related<super::entry_fields::Entity> for Entity {
+impl Related<super::entry_boolean_values::Entity> for Entity {
     fn to() -> RelationDef {
-        Relation::EntryFields.def()
+        Relation::EntryBooleanValues.def()
+    }
+}
+
+impl Related<super::entry_date_time_values::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::EntryDateTimeValues.def()
+    }
+}
+
+impl Related<super::entry_number_list_values::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::EntryNumberListValues.def()
+    }
+}
+
+impl Related<super::entry_number_values::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::EntryNumberValues.def()
+    }
+}
+
+impl Related<super::entry_object_values::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::EntryObjectValues.def()
+    }
+}
+
+impl Related<super::entry_relation_values::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::EntryRelationValues.def()
+    }
+}
+
+impl Related<super::entry_text_list_values::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::EntryTextListValues.def()
+    }
+}
+
+impl Related<super::entry_text_values::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::EntryTextValues.def()
+    }
+}
+
+impl Related<super::entry_typst_text_values::Entity> for Entity {
+    fn to() -> RelationDef {
+        Relation::EntryTypstTextValues.def()
     }
 }
 
@@ -50,6 +114,22 @@ impl ActiveModelBehavior for ActiveModel {}
 pub enum RelatedEntity {
     #[sea_orm(entity = "super::collections::Entity")]
     Collections,
-    #[sea_orm(entity = "super::entry_fields::Entity")]
-    EntryFields,
+    #[sea_orm(entity = "super::entry_boolean_values::Entity")]
+    EntryBooleanValues,
+    #[sea_orm(entity = "super::entry_date_time_values::Entity")]
+    EntryDateTimeValues,
+    #[sea_orm(entity = "super::entry_number_list_values::Entity")]
+    EntryNumberListValues,
+    #[sea_orm(entity = "super::entry_number_values::Entity")]
+    EntryNumberValues,
+    #[sea_orm(entity = "super::entry_object_values::Entity")]
+    EntryObjectValues,
+    #[sea_orm(entity = "super::entry_relation_values::Entity")]
+    EntryRelationValues,
+    #[sea_orm(entity = "super::entry_text_list_values::Entity")]
+    EntryTextListValues,
+    #[sea_orm(entity = "super::entry_text_values::Entity")]
+    EntryTextValues,
+    #[sea_orm(entity = "super::entry_typst_text_values::Entity")]
+    EntryTypstTextValues,
 }

@@ -102,13 +102,14 @@ impl MigrationTrait for Migration {
                     .if_not_exists()
                     .col(
                         uuid(Entries::Id)
-                            .primary_key()
-                            .default(Expr::cust("gen_random_uuid()")),
+                            .primary_key().default(Expr::cust("gen_random_uuid()"))
+                           ,
                     )
                     .col(date_time(Entries::CreatedAt).default(Expr::current_timestamp()))
                     .col(uuid(Entries::CreatedBy).not_null())
                     .col(uuid(Entries::CollectionId).not_null())
-                    .col(string(Entries::Indentifier))
+                    .col(string(Entries::Name).not_null())
+            
                     .foreign_key(
                         ForeignKey::create()
                             .name("fk-entries-created_by")
@@ -125,69 +126,369 @@ impl MigrationTrait for Migration {
                     )
                     .index(
                         Index::create()
-                            .name("idx-entries-unique-collection_id-identifier")
+                            .name("idx-entries-unique-collection_id-id")
                             .unique()
                             .col(Entries::CollectionId)
-                            .col(Entries::Indentifier),
+                            .col(Entries::Name),
                     )
                     .to_owned(),
             )
             .await?;
 
-        manager
-            .create_table(
+        manager.
+            create_table(
                 Table::create()
-                    .table(EntryFields::Table)
+                    .table(EntryRelationValues::Table)
                     .if_not_exists()
                     .col(
-                        uuid(EntryFields::Id)
-                            .primary_key()
-                            .default(Expr::cust("gen_random_uuid()")),
+                        uuid(EntryRelationValues::FromEntryId).not_null()
                     )
-                    .col(uuid(EntryFields::EntryId).not_null())
-                    .col(uuid(EntryFields::FieldId).not_null())
-                    .col(json_binary(EntryFields::Value).not_null())
-                    .col(date_time(EntryFields::CreatedAt).default(Expr::current_timestamp()))
+                    .col(uuid(EntryRelationValues::FieldId).not_null())
+                    .col(uuid(EntryRelationValues::ToEntryId).not_null())
+                    .col(date_time(EntryRelationValues::CreatedAt).default(Expr::current_timestamp()))
+                    .primary_key(
+                        Index::create()
+                            .col(EntryRelationValues::FromEntryId)
+                            .col(EntryRelationValues::FieldId)
+                            .col(EntryRelationValues::ToEntryId),
+                    )
                     .foreign_key(
                         ForeignKey::create()
-                            .name("fk-entry_fields-entry_id")
-                            .from(EntryFields::Table, EntryFields::EntryId)
+                            .name("fk-entry_relations-from_entry_id")
+                            .from(EntryRelationValues::Table, EntryRelationValues::FromEntryId)
                             .to(Entries::Table, Entries::Id)
                             .on_delete(ForeignKeyAction::Cascade)
                             .on_update(ForeignKeyAction::Cascade),
                     )
                     .foreign_key(
                         ForeignKey::create()
-                            .name("fk-entry_fields-field_id")
-                            .from(EntryFields::Table, EntryFields::FieldId)
+                            .name("fk-entry_relations-field_id")
+                            .from(EntryRelationValues::Table, EntryRelationValues::FieldId)
                             .to(Fields::Table, Fields::Id)
                             .on_delete(ForeignKeyAction::Cascade)
                             .on_update(ForeignKeyAction::Cascade),
                     )
-                    .index(
-                        Index::create()
-                            .name("idx-entry_fields-unique-entry_id-field_id")
-                            .unique()
-                            .col(EntryFields::EntryId)
-                            .col(EntryFields::FieldId),
+                    .foreign_key(
+                        ForeignKey::create()
+                            .name("fk-entry_relations-to_entry_id")
+                            .from(EntryRelationValues::Table, EntryRelationValues::ToEntryId)
+                            .to(Entries::Table, Entries::Id)
+                            .on_delete(ForeignKeyAction::Cascade)
+                            .on_update(ForeignKeyAction::Cascade),
                     )
-                    
+                    .to_owned(),
+            ).await?;
+
+        manager
+            .create_table(
+                Table::create()
+                    .table(EntryTypstTextValues::Table)
+                    .if_not_exists()
+                    .col(
+                        uuid(EntryTypstTextValues::EntryId)
+                            .not_null(),
+                    )
+                    .col(uuid(EntryTypstTextValues::FieldId).not_null())
+                    .col(date_time(EntryTypstTextValues::CreatedAt).default(Expr::current_timestamp()))
+                    .col(string(EntryTypstTextValues::Raw).not_null())
+                    .col(string(EntryTypstTextValues::Rendered).not_null())
+                    .primary_key(
+                        Index::create()
+                            .col(EntryTypstTextValues::EntryId)
+                            .col(EntryTypstTextValues::FieldId),
+                    )
+                    .foreign_key(
+                        ForeignKey::create()
+                            .name("fk-entry_typst_texts-entry_id")
+                            .from(EntryTypstTextValues::Table, EntryTypstTextValues::EntryId)
+                            .to(Entries::Table, Entries::Id)
+                            .on_delete(ForeignKeyAction::Cascade)
+                            .on_update(ForeignKeyAction::Cascade),
+                    )
+                    .foreign_key(
+                        ForeignKey::create()
+                            .name("fk-entry_typst_texts-field_id")
+                            .from(EntryTypstTextValues::Table, EntryTypstTextValues::FieldId)
+                            .to(Fields::Table, Fields::Id)
+                            .on_delete(ForeignKeyAction::Cascade)
+                            .on_update(ForeignKeyAction::Cascade),
+                    )
                     .to_owned(),
             )
             .await?;
-        // Create full-text search index for text values only (excluding keys)
-        manager.get_connection().execute(
-            Statement::from_sql_and_values(manager.get_database_backend(), 
-            r#"CREATE INDEX "idx-entry_fields-text-search" ON "entry_fields" USING gin(to_tsvector('english', value))"#, vec![])
+
+        manager
+            .get_connection()
+            .execute(
+                Statement::from_sql_and_values(
+                    manager.get_database_backend(),
+                    r#"CREATE INDEX "idx-entry_typst_texts-full-text" ON "entry_typst_text_values" USING gin(to_tsvector('english', raw))"#,
+                    vec![],
+                ),
+            )
+            .await?;
+
+        manager.create_table(
+            Table::create()
+                .table(EntryTextValues::Table)
+                .if_not_exists()
+                .col(
+                    uuid(EntryTextValues::EntryId)
+                        .not_null(),
+                )
+                .col(uuid(EntryTextValues::FieldId).not_null())
+                .col(date_time(EntryTextValues::CreatedAt).default(Expr::current_timestamp()))
+                .col(string_null(EntryTextValues::Value))
+                .primary_key(
+                    Index::create()
+                        .col(EntryTextValues::EntryId)
+                        .col(EntryTextValues::FieldId),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk-entry_texts-entry_id")
+                        .from(EntryTextValues::Table, EntryTextValues::EntryId)
+                        .to(Entries::Table, Entries::Id)
+                        .on_delete(ForeignKeyAction::Cascade)
+                        .on_update(ForeignKeyAction::Cascade),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk-entry_texts-field_id")
+                        .from(EntryTextValues::Table, EntryTextValues::FieldId)
+                        .to(Fields::Table, Fields::Id)
+                        .on_delete(ForeignKeyAction::Cascade)
+                        .on_update(ForeignKeyAction::Cascade),
+                )
+                .to_owned(),
+        ).await?;
+
+        manager
+            .get_connection()
+            .execute(
+                Statement::from_sql_and_values(
+                    manager.get_database_backend(),
+                    r#"CREATE INDEX "idx-entry_text_values-full-text" ON "entry_text_values" USING gin(to_tsvector('english', value))"#,
+                    vec![],
+                ),
+            )
+            .await?;
+
+        manager.create_table(
+            Table::create()
+                .table(EntryBooleanValues::Table)
+                .if_not_exists()
+                .col(
+                    uuid(EntryBooleanValues::EntryId)
+                        .not_null(),
+                )
+                .col(uuid(EntryBooleanValues::FieldId).not_null())
+                .col(date_time(EntryBooleanValues::CreatedAt).default(Expr::current_timestamp()))
+                .col(boolean_null(EntryBooleanValues::Value))
+                .primary_key(
+                    Index::create()
+                        .col(EntryBooleanValues::EntryId)
+                        .col(EntryBooleanValues::FieldId),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk-entry_booleans-entry_id")
+                        .from(EntryBooleanValues::Table, EntryBooleanValues::EntryId)
+                        .to(Entries::Table, Entries::Id)
+                        .on_delete(ForeignKeyAction::Cascade)
+                        .on_update(ForeignKeyAction::Cascade),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk-entry_booleans-field_id")
+                        .from(EntryBooleanValues::Table, EntryBooleanValues::FieldId)
+                        .to(Fields::Table, Fields::Id)
+                        .on_delete(ForeignKeyAction::Cascade)
+                        .on_update(ForeignKeyAction::Cascade),
+                )
+                .to_owned(),
+        ).await?;
+
+        manager.create_table(
+            Table::create()
+                .table(EntryNumberValues::Table)
+                .if_not_exists()
+                .col(
+                    uuid(EntryNumberValues::EntryId)
+                        .not_null(),
+                )
+                .col(uuid(EntryNumberValues::FieldId).not_null())
+                .col(date_time(EntryNumberValues::CreatedAt).default(Expr::current_timestamp()))
+                .col(double_null(EntryNumberValues::Value))
+                .primary_key(
+                    Index::create()
+                        .col(EntryNumberValues::EntryId)
+                        .col(EntryNumberValues::FieldId),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk-entry_numbers-entry_id")
+                        .from(EntryNumberValues::Table, EntryNumberValues::EntryId)
+                        .to(Entries::Table, Entries::Id)
+                        .on_delete(ForeignKeyAction::Cascade)
+                        .on_update(ForeignKeyAction::Cascade),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk-entry_numbers-field_id")
+                        .from(EntryNumberValues::Table, EntryNumberValues::FieldId)
+                        .to(Fields::Table, Fields::Id)
+                        .on_delete(ForeignKeyAction::Cascade)
+                        .on_update(ForeignKeyAction::Cascade),
+                )
+                .to_owned(),
+        ).await?;
+
+        manager.create_table(
+            Table::create()
+                .table(EntryDateTimeValues::Table)
+                .if_not_exists()
+                .col(
+                    uuid(EntryDateTimeValues::EntryId)
+                        .not_null(),
+                )
+                .col(uuid(EntryDateTimeValues::FieldId).not_null())
+                .col(date_time(EntryDateTimeValues::CreatedAt).default(Expr::current_timestamp()))
+                .col(date_time_null(EntryDateTimeValues::Value))
+                .primary_key(
+                    Index::create()
+                        .col(EntryDateTimeValues::EntryId)
+                        .col(EntryDateTimeValues::FieldId),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk-entry_datetimes-entry_id")
+                        .from(EntryDateTimeValues::Table, EntryDateTimeValues::EntryId)
+                        .to(Entries::Table, Entries::Id)
+                        .on_delete(ForeignKeyAction::Cascade)
+                        .on_update(ForeignKeyAction::Cascade),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk-entry_datetimes-field_id")
+                        .from(EntryDateTimeValues::Table, EntryDateTimeValues::FieldId)
+                        .to(Fields::Table, Fields::Id)
+                        .on_delete(ForeignKeyAction::Cascade)
+                        .on_update(ForeignKeyAction::Cascade),
+                )
+                .to_owned(),
+        ).await?;
+
+        manager.create_table(
+            Table::create()
+                .table(EntryObjectValues::Table)
+                .if_not_exists()
+                .col(
+                    uuid(EntryObjectValues::EntryId)
+                        .not_null(),
+                )
+                .col(uuid(EntryObjectValues::FieldId).not_null())
+                .col(date_time(EntryObjectValues::CreatedAt).default(Expr::current_timestamp()))
+                .col(json_binary(EntryObjectValues::Value))
+                .primary_key(
+                    Index::create()
+                        .col(EntryObjectValues::EntryId)
+                        .col(EntryObjectValues::FieldId),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk-entry_objects-entry_id")
+                        .from(EntryObjectValues::Table, EntryObjectValues::EntryId)
+                        .to(Entries::Table, Entries::Id)
+                        .on_delete(ForeignKeyAction::Cascade)
+                        .on_update(ForeignKeyAction::Cascade),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk-entry_objects-field_id")
+                        .from(EntryObjectValues::Table, EntryObjectValues::FieldId)
+                        .to(Fields::Table, Fields::Id)
+                        .on_delete(ForeignKeyAction::Cascade)
+                        .on_update(ForeignKeyAction::Cascade),
+                )
+                .to_owned(),
+        ).await?;
+
+        manager.create_table(
+            Table::create()
+                .table(EntryTextListValues::Table)
+                .if_not_exists()
+                .col(
+                    uuid(EntryTextListValues::EntryId)
+                        .not_null(),
+                )
+                .col(uuid(EntryTextListValues::FieldId).not_null())
+                .col(date_time(EntryTextListValues::CreatedAt).default(Expr::current_timestamp()))
+                .col(array_null(EntryTextListValues::Value, ColumnType::Text))
+                .primary_key(
+                    Index::create()
+                        .col(EntryTextListValues::EntryId)
+                        .col(EntryTextListValues::FieldId),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk-entry_text_lists-entry_id")
+                        .from(EntryTextListValues::Table, EntryTextListValues::EntryId)
+                        .to(Entries::Table, Entries::Id)
+                        .on_delete(ForeignKeyAction::Cascade)
+                        .on_update(ForeignKeyAction::Cascade),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk-entry_text_lists-field_id")
+                        .from(EntryTextListValues::Table, EntryTextListValues::FieldId)
+                        .to(Fields::Table, Fields::Id)
+                        .on_delete(ForeignKeyAction::Cascade)
+                        .on_update(ForeignKeyAction::Cascade),
+                )
+                .to_owned(),
+        ).await?;
+
+        manager.create_table(
+            Table::create()
+                .table(EntryNumberListValues::Table)
+                .if_not_exists()
+                .col(
+                    uuid(EntryNumberListValues::EntryId)
+                        .not_null(),
+                )
+                .col(uuid(EntryNumberListValues::FieldId).not_null())
+                .col(date_time(EntryNumberListValues::CreatedAt).default(Expr::current_timestamp()))
+                .col(array_null(EntryNumberListValues::Value, ColumnType::Double))
+                .primary_key(
+                    Index::create()
+                        .col(EntryNumberListValues::EntryId)
+                        .col(EntryNumberListValues::FieldId),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk-entry_number_lists-entry_id")
+                        .from(EntryNumberListValues::Table, EntryNumberListValues::EntryId)
+                        .to(Entries::Table, Entries::Id)
+                        .on_delete(ForeignKeyAction::Cascade)
+                        .on_update(ForeignKeyAction::Cascade),
+                )
+                .foreign_key(
+                    ForeignKey::create()
+                        .name("fk-entry_number_lists-field_id")
+                        .from(EntryNumberListValues::Table, EntryNumberListValues::FieldId)
+                        .to(Fields::Table, Fields::Id)
+                        .on_delete(ForeignKeyAction::Cascade)
+                        .on_update(ForeignKeyAction::Cascade),
+                )
+                .to_owned(),
         ).await?;
 
         Ok(())
     }
 
     async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        manager
-            .drop_table(Table::drop().table(EntryFields::Table).to_owned())
-            .await?;
+
         manager
             .drop_table(Table::drop().table(Entries::Table).to_owned())
             .await?;
@@ -233,10 +534,10 @@ enum DataTypesVariants {
     Boolean,
     Number,
     Relation,
-    RelationMany,
     DateTime,
     TextList,
     NumberList,
+    Object
 }
 
 #[derive(DeriveIden)]
@@ -253,18 +554,100 @@ enum Fields {
 enum Entries {
     Id,
     Table,
+    Name,
     CreatedAt,
     CreatedBy,
-    CollectionId,
-    Indentifier,
+    CollectionId
 }
-
+/*
 #[derive(DeriveIden)]
-enum EntryFields {
+enum EntryPrimitiveFields {
     Id,
     Table,
     EntryId,
     FieldId,
     Value,
     CreatedAt,
+}*/
+
+#[derive(DeriveIden)]
+enum EntryRelationValues {
+    Table,
+    FromEntryId,
+    FieldId,
+    ToEntryId,
+    CreatedAt,
+}
+
+#[derive(DeriveIden)]
+enum EntryTypstTextValues {
+    Table,
+    EntryId,
+    FieldId,
+    CreatedAt,
+    Raw,
+    Rendered,
+}
+
+#[derive(DeriveIden)]
+enum EntryTextValues {
+    Table,
+    EntryId,
+    FieldId,
+    CreatedAt,
+    Value,
+}
+
+#[derive(DeriveIden)]
+enum EntryBooleanValues {
+    Table,
+    EntryId,
+    FieldId,
+    CreatedAt,
+    Value,
+}
+
+#[derive(DeriveIden)]
+enum EntryNumberValues {
+    Table,
+    EntryId,
+    FieldId,
+    CreatedAt,
+    Value,
+}
+
+#[derive(DeriveIden)]
+enum EntryDateTimeValues {
+    Table,
+    EntryId,
+    FieldId,
+    CreatedAt,
+    Value,
+}
+
+#[derive(DeriveIden)]
+enum EntryObjectValues {
+    Table,
+    EntryId,
+    FieldId,
+    CreatedAt,
+    Value,
+}
+
+#[derive(DeriveIden)]
+enum EntryTextListValues {
+    Table,
+    EntryId,
+    FieldId,
+    CreatedAt,
+    Value,
+}
+
+#[derive(DeriveIden)]
+enum EntryNumberListValues {
+    Table,
+    EntryId,
+    FieldId,
+    CreatedAt,
+    Value,
 }

@@ -1,109 +1,95 @@
 use std::str::FromStr;
 
-use crate::auth::BearerAuthorization;
-use entities::{sea_orm_active_enums::DataTypes};
-use migration::Expr;
-use poem::{Result, error::InternalServerError, web::Data};
+use chrono::{DateTime, Utc};
+use entities::sea_orm_active_enums::DataTypes;
+use poem::{
+    Result,
+    error::InternalServerError,
+    web::{Data, Query},
+};
 use poem_openapi::{
-    ApiResponse, Object, OpenApi,
-    param::{Path, Query},
+    ApiResponse, Enum, Object, OpenApi,
+    param::Path,
     payload::{Json, PlainText},
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, DatabaseConnection, EntityTrait, ModelTrait, QueryFilter, Set,
-    TransactionTrait, Value,
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait,
+    IntoActiveModel, ModelTrait, PaginatorTrait, QueryFilter, QueryOrder, TransactionTrait,
+    sea_query::Expr,
 };
-
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::ApiTags;
+use crate::auth::BearerAuthorization;
 
-pub struct CollectionsApi;
+mod entries;
+mod fields;
 
-#[derive(Debug, Object)]
+#[derive(Object)]
+struct CollectionField {
+    name: String,
+    data_type: DataTypes,
+}
+
+#[derive(Object)]
 struct CreateCollectionRequest {
-    #[oai(validator(min_length = 1))]
     name: String,
     fields: Vec<CollectionField>,
 }
 
-#[derive(Debug, serde::Serialize, Object)]
-struct FieldResponse {
-    id: String,
-    name: String,
-    data_type: DataTypes,
-    created_at: String,
-}
-
-#[derive(Debug, serde::Serialize, Object)]
-struct CollectionResponse {
-    id: String,
-    name: String,
-    created_by: String,
-    created_at: String,
-    fields: Vec<FieldResponse>,
-}
-
-#[derive(Debug, Object)]
-struct BatchGetRequest {
-    names: Vec<String>,
-}
-
-#[derive(Debug, serde::Deserialize, serde::Serialize, Object)]
-struct CollectionField {
-    #[oai(validator(min_length = 1))]
-    name: String,
-    data_type: DataTypes,
-}
-
 #[derive(ApiResponse)]
 enum CreateCollectionResponse {
-    /// Returns the created collection id
     #[oai(status = 201)]
     Created(PlainText<String>),
 }
 
+#[derive(Enum, Serialize, Deserialize)]
+enum ListCollectionOrderBy {
+    Asc,
+    Desc,
+}
+#[derive(ApiResponse)]
+enum ListCollectionsResponse {
+    #[oai(status = 200)]
+    Ok(Json<Vec<String>>),
+}
+
+#[derive(ApiResponse)]
+enum GetCollectionResponse {
+    #[oai(status = 200)]
+    Ok(Json<entities::collections::Model>),
+    #[oai(status = 404)]
+    NotFound,
+}
+
 #[derive(ApiResponse)]
 enum DeleteCollectionResponse {
-    /// Returns the deleted collection id
-    #[oai(status = 200)]
-    Deleted(PlainText<String>),
+    #[oai(status = 204)]
+    NoContent,
     #[oai(status = 404)]
     NotFound,
 }
 
-#[derive(ApiResponse)]
-enum PutFieldsResponse {
-    /// Returns the updated fields
-    #[oai(status = 200)]
-    Put(PlainText<String>),
-}
-
-#[derive(ApiResponse)]
-enum DeleteFieldResponse {
-    /// Returns the deleted field id
-    #[oai(status = 200)]
-    Deleted(PlainText<String>),
-    #[oai(status = 404)]
-    NotFound,
-}
-
-#[derive(Debug, Object)]
+#[derive(Object)]
 struct PatchCollectionRequest {
-    #[oai(validator(min_length = 1))]
     name: String,
 }
-
 #[derive(ApiResponse)]
 enum PatchCollectionResponse {
-    /// Returns the updated collection id
     #[oai(status = 200)]
-    Updated(PlainText<String>),
+    Ok,
+    #[oai(status = 404)]
+    NotFound,
 }
 
-#[OpenApi(prefix_path = "/collections", tag = "ApiTags::Collections")]
+pub struct CollectionsApi;
+
+#[OpenApi(
+    prefix_path = "/collections",
+    tag = "crate::routes::ApiTags::Collections"
+)]
 impl CollectionsApi {
-    #[oai(method = "post", path = "/")]
+    #[oai(path = "/", method = "post")]
     async fn create_collection(
         &self,
         claims: BearerAuthorization,
@@ -112,141 +98,124 @@ impl CollectionsApi {
     ) -> Result<CreateCollectionResponse> {
         if !claims.has_permission("create", "collection") {
             return Err(poem::Error::from_string(
-                "Forbidden",
+                "Permission denied",
                 poem::http::StatusCode::FORBIDDEN,
             ));
         }
 
-        let trx = db.begin().await.map_err(InternalServerError)?;
+        let trx = db.begin().await.map_err(|e| {
+            poem::Error::from_string(
+                format!("Database transaction error: {}", e),
+                poem::http::StatusCode::INTERNAL_SERVER_ERROR,
+            )
+        })?;
 
         let collection = entities::collections::ActiveModel {
             name: Set(req.name.clone()),
-            created_by: Set(Uuid::from_str(&claims.0.sub).map_err(InternalServerError)?),
+            created_by: Set(uuid::Uuid::from_str(&claims.sub).map_err(InternalServerError)?), // Assuming at least one field is provided
             ..Default::default()
         };
-        let collection = collection.insert(&trx).await.map_err(InternalServerError)?;
 
-        for field in req.fields.iter() {
-            let field_model = entities::fields::ActiveModel {
-                collection_id: Set(collection.id.clone()),
-                name: Set(field.name.clone()),
-                data_type: Set(field.data_type.clone()),
-                ..Default::default()
-            };
-            field_model
-                .insert(&trx)
-                .await
-                .map_err(InternalServerError)?;
-        }
+        let inserted_collection = collection.insert(&trx).await.map_err(InternalServerError)?;
+
+        let fields = {
+            let mut f = vec![];
+            for field in &req.fields {
+                f.push(entities::fields::ActiveModel {
+                    name: Set(field.name.clone()),
+                    data_type: Set(field.data_type.clone()),
+                    collection_id: Set(inserted_collection.id.clone()), // Use inserted_collection.id
+                    ..Default::default()
+                });
+            }
+            f
+        };
+
+        entities::fields::Entity::insert_many(fields)
+            .exec(&trx)
+            .await
+            .map_err(InternalServerError)?;
 
         trx.commit().await.map_err(InternalServerError)?;
 
-        Ok(CreateCollectionResponse::Created(PlainText(
-            collection.id.to_string(),
-        )))
+        Ok(CreateCollectionResponse::Created(PlainText(format!(
+            "{}",
+            inserted_collection.name
+        ))))
     }
 
-    #[oai(method = "get", path = "/:name")]
+    #[oai(path = "/", method = "get")]
+    async fn list_collections(
+        &self,
+        db: Data<&DatabaseConnection>,
+        name: Query<Option<String>>,
+        start_date: Query<Option<DateTime<Utc>>>,
+        end_date: Query<Option<DateTime<Utc>>>,
+        page_size: Query<Option<u64>>,
+        page: Query<Option<u64>>,
+        order_by: Query<Option<ListCollectionOrderBy>>,
+    ) -> Result<ListCollectionsResponse> {
+        let page = page.0.unwrap_or(1);
+        let page_size = page_size.0.unwrap_or(10);
+
+        let mut query = entities::collections::Entity::find();
+
+        if let Some(name) = name.0 {
+            query = query.filter(Expr::cust_with_values(
+                "to_tsvector('english', name) @@ to_tsquery('english', $1)",
+                vec![sea_orm::Value::String(Some(Box::new(name)))],
+            ));
+        }
+        if let Some(start_date) = start_date.0 {
+            query = query.filter(entities::collections::Column::CreatedAt.gte(start_date));
+        }
+        if let Some(end_date) = end_date.0 {
+            query = query.filter(entities::collections::Column::CreatedAt.lte(end_date));
+        }
+
+        if let Some(order) = order_by.0 {
+            query = match order {
+                ListCollectionOrderBy::Asc => query.order_by(
+                    entities::collections::Column::CreatedAt,
+                    sea_orm::Order::Asc,
+                ),
+                ListCollectionOrderBy::Desc => query.order_by(
+                    entities::collections::Column::CreatedAt,
+                    sea_orm::Order::Desc,
+                ),
+            };
+        }
+        let collections = query
+            .paginate(*db, page_size)
+            .fetch_page(page - 1)
+            .await
+            .map_err(InternalServerError)?
+            .into_iter()
+            .map(|e| e.name)
+            .collect::<Vec<_>>();
+
+        Ok(ListCollectionsResponse::Ok(Json(collections)))
+    }
+
+    #[oai(path = "/:name", method = "get")]
     async fn get_collection(
         &self,
         db: Data<&DatabaseConnection>,
         name: Path<String>,
-    ) -> Result<Json<CollectionResponse>> {
-        // Find collection by name instead of by UUID
+    ) -> Result<GetCollectionResponse> {
         let collection = entities::collections::Entity::find()
-            .filter(entities::collections::Column::Name.eq(name.0.clone()))
-            .find_with_related(entities::fields::Entity)
-            .all(db.0)
+            .filter(entities::collections::Column::Name.eq(name.0))
+            .one(*db)
             .await
             .map_err(InternalServerError)?;
-
-        let (collection, fields) = collection.into_iter().next().ok_or_else(|| {
-            poem::Error::from_string("Collection not found", poem::http::StatusCode::NOT_FOUND)
-        })?;
-
-        let resp = CollectionResponse {
-            id: collection.id.to_string(),
-            name: collection.name,
-            created_by: collection.created_by.to_string(),
-            created_at: collection.created_at.to_string(),
-            fields: fields
-                .into_iter()
-                .map(|f| FieldResponse {
-                    id: f.id.to_string(),
-                    name: f.name,
-                    data_type: f.data_type,
-                    created_at: f.created_at.to_string(),
-                })
-                .collect(),
-        };
-
-        Ok(Json(resp))
-    }
-
-    #[oai(method = "get", path = "/")]
-    async fn list_collections(
-        &self,
-        db: Data<&DatabaseConnection>,
-        search: Query<Option<String>>,
-    ) -> Result<Json<Vec<String>>> {
-        let mut query = entities::collections::Entity::find();
-
-        if let Some(term) = search.0 {
-            query = query.filter(Expr::cust_with_values(
-                "name @@ to_tsquery('english', $1",
-                vec![Value::String(Some(Box::new(term)))],
-            ));
+        if let Some(collection) = collection {
+            Ok(GetCollectionResponse::Ok(Json(collection)))
+        } else {
+            Ok(GetCollectionResponse::NotFound)
         }
-
-        let cols = query.all(db.0).await.map_err(InternalServerError)?;
-
-        let names = cols.into_iter().map(|c| c.name.to_string()).collect();
-
-        Ok(Json(names))
     }
 
-    #[oai(method = "post", path = "/batch")]
-    async fn batch_get_collections(
-        &self,
-        db: Data<&DatabaseConnection>,
-        req: Json<BatchGetRequest>,
-    ) -> Result<Json<Vec<CollectionResponse>>> {
-        // Parse ids into Uuid list, skipping invalid ids
-
-        let collections = entities::collections::Entity::find()
-            .find_with_related(entities::fields::Entity)
-            .filter(entities::collections::Column::Name.is_in(req.names.clone()))
-            .all(db.0)
-            .await
-            .map_err(InternalServerError)?;
-
-        let result = collections
-            .into_iter()
-            .map(|(collection, fields)| {
-                let fields_resp = fields
-                    .into_iter()
-                    .map(|f| FieldResponse {
-                        id: f.id.to_string(),
-                        name: f.name,
-                        data_type: f.data_type,
-                        created_at: f.created_at.to_string(),
-                    })
-                    .collect();
-
-                CollectionResponse {
-                    id: collection.id.to_string(),
-                    name: collection.name,
-                    created_by: collection.created_by.to_string(),
-                    created_at: collection.created_at.to_string(),
-                    fields: fields_resp,
-                }
-            })
-            .collect();
-
-        Ok(Json(result))
-    }
-
-    #[oai(method = "delete", path = "/:name")]
+    #[oai(path = "/:name", method = "delete")]
     async fn delete_collection(
         &self,
         claims: BearerAuthorization,
@@ -255,164 +224,39 @@ impl CollectionsApi {
     ) -> Result<DeleteCollectionResponse> {
         if !claims.has_permission("delete", "collection") {
             return Err(poem::Error::from_string(
-                "Forbidden",
+                "Permission denied",
                 poem::http::StatusCode::FORBIDDEN,
             ));
         }
 
-        let collection_opt = entities::collections::Entity::find()
-            .filter(entities::collections::Column::Name.eq(name.0.clone()))
-            .one(db.0)
-            .await
-            .map_err(InternalServerError)?;
-
-        let collection = if let Some(c) = collection_opt {
-            c
-        } else {
-            return Ok(DeleteCollectionResponse::NotFound);
-        };
-
-        entities::collections::Entity::delete_by_id(collection.id)
-            .exec(db.0)
-            .await
-            .map_err(InternalServerError)?;
-
-        Ok(DeleteCollectionResponse::Deleted(PlainText(
-            collection.id.to_string(),
-        )))
-    }
-
-    #[oai(method = "put", path = "/:name/fields")]
-    async fn add_fields_to_collection(
-        &self,
-        claims: BearerAuthorization,
-        db: Data<&DatabaseConnection>,
-        name: Path<String>,
-        req: Json<CollectionField>,
-    ) -> Result<PutFieldsResponse> {
-        if !claims.has_permission("update", "collection") {
-            return Err(poem::Error::from_string(
-                "Forbidden",
-                poem::http::StatusCode::FORBIDDEN,
-            ));
-        }
-
-        let collection = entities::collections::Entity::find()
-            .filter(entities::collections::Column::Name.eq(name.0.clone()))
-            .one(db.0)
-            .await
-            .map_err(InternalServerError)?
-            .ok_or_else(|| {
-                poem::Error::from_string("Collection not found", poem::http::StatusCode::NOT_FOUND)
-            })?;
-
-        let trx = db.0.begin().await.map_err(InternalServerError)?;
-
-        let existing_field = entities::fields::Entity::find()
-            .left_join(entities::collections::Entity)
-            .filter(entities::fields::Column::Name.eq(req.name.clone()))
-            .filter(entities::collections::Column::Name.eq(name.0.clone()))
-            .one(db.0)
-            .await
-            .map_err(InternalServerError)?;
-
-        if let Some(existing_field) = existing_field {
-            existing_field
-                .delete(&trx)
-                .await
-                .map_err(InternalServerError)?;
-        }
-
-        let field = entities::fields::ActiveModel {
-            collection_id: Set(collection.id.clone()),
-            name: Set(req.name.clone()),
-            data_type: Set(req.data_type.clone()),
-            ..Default::default()
-        };
-        let field = field.insert(&trx).await.map_err(InternalServerError)?;
-
-        let entries = entities::entries::Entity::find()
-            .filter(entities::entries::Column::CollectionId.eq(collection.id.clone()))
-            .all(&trx)
-            .await
-            .map_err(InternalServerError)?;
-        for entry in entries {
-            let entry_field = entities::entry_fields::ActiveModel {
-                entry_id: Set(entry.id.clone()),
-                field_id: Set(field.id.clone()),
-                value: Set(serde_json::Value::Null),
-                ..Default::default()
-            };
-            entry_field
-                .insert(&trx)
-                .await
-                .map_err(InternalServerError)?;
-        }
-
-        trx.commit().await.map_err(InternalServerError)?;
-
-        Ok(PutFieldsResponse::Put(PlainText(field.name.to_string())))
-    }
-
-    #[oai(method = "delete", path = "/:name/fields/:field_name")]
-    async fn delete_field_from_collection(
-        &self,
-        claims: BearerAuthorization,
-        db: Data<&DatabaseConnection>,
-        name: Path<String>,
-        field_name: Path<String>,
-    ) -> Result<DeleteFieldResponse> {
-        if !claims.has_permission("update", "collection") {
-            return Err(poem::Error::from_string(
-                "Forbidden",
-                poem::http::StatusCode::FORBIDDEN,
-            ));
-        }
-
-        let field_opt = entities::fields::Entity::find()
-            .left_join(entities::collections::Entity)
-            .filter(entities::collections::Column::Name.eq(name.0.clone()))
-            .filter(entities::fields::Column::Name.eq(field_name.0.clone()))
-            .one(db.0)
-            .await
-            .map_err(InternalServerError)?;
-
-        let field = if let Some(f) = field_opt {
-            f
-        } else {
-            return Ok(DeleteFieldResponse::NotFound);
-        };
         let trx = db.begin().await.map_err(InternalServerError)?;
 
-        entities::fields::Entity::delete_by_id(field.id)
-            .exec(&trx)
+        let collection = entities::collections::Entity::find()
+            .filter(entities::collections::Column::Name.eq(name.0))
+            .one(&trx)
             .await
             .map_err(InternalServerError)?;
 
-        let entries = entities::entries::Entity::find()
-            .filter(entities::entries::Column::CollectionId.eq(field.collection_id.clone()))
-            .all(&trx)
-            .await
-            .map_err(InternalServerError)?;
+        if let Some(collection) = collection {
+            if collection.created_by != Uuid::from_str(&claims.sub).map_err(InternalServerError)? {
+                if !claims.has_permission_with_scope("delete", "collection", "any") {
+                    return Err(poem::Error::from_string(
+                        "Permission denied",
+                        poem::http::StatusCode::FORBIDDEN,
+                    ));
+                }
+            }
 
-        for entry in entries {
-            entities::entry_fields::Entity::delete_many()
-                .filter(entities::entry_fields::Column::EntryId.eq(entry.id.clone()))
-                .filter(entities::entry_fields::Column::FieldId.eq(field.id.clone()))
-                .exec(&trx)
-                .await
-                .map_err(InternalServerError)?;
+            collection.delete(&trx).await.map_err(InternalServerError)?;
+            trx.commit().await.map_err(InternalServerError)?;
+            Ok(DeleteCollectionResponse::NoContent)
+        } else {
+            Ok(DeleteCollectionResponse::NotFound)
         }
-
-        trx.commit().await.map_err(InternalServerError)?;
-
-        Ok(DeleteFieldResponse::Deleted(PlainText(
-            field.id.to_string(),
-        )))
     }
 
-    #[oai(method = "patch", path = "/:name")]
-    async fn patch_collection_name(
+    #[oai(path = "/:name", method = "patch")]
+    async fn patch_collection(
         &self,
         claims: BearerAuthorization,
         db: Data<&DatabaseConnection>,
@@ -421,31 +265,48 @@ impl CollectionsApi {
     ) -> Result<PatchCollectionResponse> {
         if !claims.has_permission("update", "collection") {
             return Err(poem::Error::from_string(
-                "Forbidden",
+                "Permission denied",
                 poem::http::StatusCode::FORBIDDEN,
             ));
         }
 
-        let collection = entities::collections::Entity::find()
-            .filter(entities::collections::Column::Name.eq(name.0.clone()))
-            .one(db.0)
+        let trx = db.begin().await.map_err(InternalServerError)?;
+
+        let Some(collection) = entities::collections::Entity::find()
+            .filter(entities::collections::Column::Name.eq(name.0))
+            .one(&trx)
             .await
             .map_err(InternalServerError)?
-            .ok_or_else(|| {
-                poem::Error::from_string("Collection not found", poem::http::StatusCode::NOT_FOUND)
-            })?;
+        else {
+            return Ok(PatchCollectionResponse::NotFound);
+        };
 
-        let updated = entities::collections::ActiveModel {
-            id: Set(collection.id.clone()),
-            name: Set(req.name.clone()),
-            ..Default::default()
+        if collection.created_by != Uuid::from_str(&claims.sub).map_err(InternalServerError)? {
+            if !claims.has_permission_with_scope("update", "collection", "any") {
+                return Err(poem::Error::from_string(
+                    "Permission denied",
+                    poem::http::StatusCode::FORBIDDEN,
+                ));
+            }
         }
-        .update(db.0)
-        .await
-        .map_err(InternalServerError)?;
 
-        Ok(PatchCollectionResponse::Updated(PlainText(
-            updated.id.to_string(),
-        )))
+        let mut active_model = collection.into_active_model();
+
+        active_model.name = Set(req.name.clone());
+
+        active_model
+            .update(&trx)
+            .await
+            .map_err(InternalServerError)?;
+
+        Ok(PatchCollectionResponse::Ok)
     }
+}
+
+pub fn api() -> impl OpenApi {
+    (
+        CollectionsApi,
+        fields::CollectionFieldsApi,
+        entries::EntriesApi,
+    )
 }
