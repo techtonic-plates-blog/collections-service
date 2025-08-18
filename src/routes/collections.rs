@@ -1,7 +1,7 @@
 use std::str::FromStr;
 
 use crate::auth::BearerAuthorization;
-use entities::sea_orm_active_enums::DataTypes;
+use entities::{sea_orm_active_enums::DataTypes};
 use migration::Expr;
 use poem::{Result, error::InternalServerError, web::Data};
 use poem_openapi::{
@@ -330,6 +330,25 @@ impl CollectionsApi {
             ..Default::default()
         };
         let field = field.insert(&trx).await.map_err(InternalServerError)?;
+
+        let entries = entities::entries::Entity::find()
+            .filter(entities::entries::Column::CollectionId.eq(collection.id.clone()))
+            .all(&trx)
+            .await
+            .map_err(InternalServerError)?;
+        for entry in entries {
+            let entry_field = entities::entry_fields::ActiveModel {
+                entry_id: Set(entry.id.clone()),
+                field_id: Set(field.id.clone()),
+                value: Set(serde_json::Value::Null),
+                ..Default::default()
+            };
+            entry_field
+                .insert(&trx)
+                .await
+                .map_err(InternalServerError)?;
+        }
+
         trx.commit().await.map_err(InternalServerError)?;
 
         Ok(PutFieldsResponse::Put(PlainText(field.name.to_string())))
@@ -363,11 +382,29 @@ impl CollectionsApi {
         } else {
             return Ok(DeleteFieldResponse::NotFound);
         };
+        let trx = db.begin().await.map_err(InternalServerError)?;
 
         entities::fields::Entity::delete_by_id(field.id)
-            .exec(db.0)
+            .exec(&trx)
             .await
             .map_err(InternalServerError)?;
+
+        let entries = entities::entries::Entity::find()
+            .filter(entities::entries::Column::CollectionId.eq(field.collection_id.clone()))
+            .all(&trx)
+            .await
+            .map_err(InternalServerError)?;
+
+        for entry in entries {
+            entities::entry_fields::Entity::delete_many()
+                .filter(entities::entry_fields::Column::EntryId.eq(entry.id.clone()))
+                .filter(entities::entry_fields::Column::FieldId.eq(field.id.clone()))
+                .exec(&trx)
+                .await
+                .map_err(InternalServerError)?;
+        }
+
+        trx.commit().await.map_err(InternalServerError)?;
 
         Ok(DeleteFieldResponse::Deleted(PlainText(
             field.id.to_string(),

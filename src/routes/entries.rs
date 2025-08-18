@@ -3,6 +3,7 @@ use std::str::FromStr;
 
 use crate::auth::BearerAuthorization;
 use chrono::{DateTime, Utc};
+use entities::sea_orm_active_enums::DataTypes;
 use poem::{Result, error::InternalServerError, web::Data};
 use poem_openapi::{
     ApiResponse, Object, OpenApi,
@@ -18,6 +19,146 @@ use serde_json::Value as JsonValue;
 use uuid::Uuid;
 
 use super::ApiTags;
+
+/// Helper to resolve relation/relationMany field values to full entry data
+pub async fn resolve_related_value(
+    db: &DatabaseConnection,
+    field: &entities::fields::Model,
+    ef: &entities::entry_fields::Model,
+    depth: usize,
+) -> anyhow::Result<JsonValue> {
+    // Iterative approach using a stack for relations
+    match field.data_type {
+        DataTypes::Relation => {
+            let mut current_id = ef.value.as_str().unwrap().to_string();
+            let mut result = JsonValue::String(current_id.clone());
+            let mut d = depth;
+            while d > 0 {
+                let related_entry = entities::entries::Entity::find()
+                    .filter(entities::entries::Column::Id.eq(current_id.clone()))
+                    .one(db)
+                    .await?;
+                if let Some(related_entry) = related_entry {
+                    let entry_fields = entities::entry_fields::Entity::find()
+                        .filter(entities::entry_fields::Column::EntryId.eq(related_entry.id.clone()))
+                        .all(db)
+                        .await?;
+                    let field_ids: Vec<_> = entry_fields.iter().map(|ef| ef.field_id).collect();
+                    let fields_models = if field_ids.is_empty() {
+                        Vec::new()
+                    } else {
+                        entities::fields::Entity::find()
+                            .filter(entities::fields::Column::Id.is_in(field_ids))
+                            .all(db)
+                            .await?
+                    };
+                    let field_map: std::collections::HashMap<_, _> = fields_models.into_iter().map(|f| (f.id, f)).collect();
+                    let mut fields = serde_json::Map::new();
+                    for ef in &entry_fields {
+                        if let Some(field) = field_map.get(&ef.field_id) {
+                            if d > 1 && (field.data_type == DataTypes::Relation || field.data_type == DataTypes::RelationMany) {
+                                fields.insert(field.name.clone(), JsonValue::String(ef.value.to_string()));
+                            } else {
+                                fields.insert(field.name.clone(), ef.value.clone());
+                            }
+                        }
+                    }
+                    let mut obj = serde_json::Map::new();
+                    obj.insert("id".to_string(), JsonValue::String(related_entry.id.to_string()));
+                    obj.insert("fields".to_string(), JsonValue::Object(fields));
+                    result = JsonValue::Object(obj);
+                    // For next iteration, try to go deeper if possible (only for single relation)
+                    let next = entry_fields.iter().find_map(|ef| {
+                        if let Some(field) = field_map.get(&ef.field_id) {
+                            if field.data_type == DataTypes::Relation {
+                                return ef.value.as_str().map(|s| s.to_string());
+                            }
+                        }
+                        None
+                    });
+                    if let Some(next_id) = next {
+                        current_id = next_id;
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+                d -= 1;
+            }
+            Ok(result)
+        }
+        DataTypes::RelationMany => {
+            let ids: Vec<_> = ef.value
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap().to_string())
+                .collect();
+            let mut arr = Vec::new();
+            for id in ids {
+                let mut current_id = id.clone();
+                let mut result = JsonValue::String(current_id.clone());
+                let mut d = depth;
+                while d > 0 {
+                    let related_entry = entities::entries::Entity::find()
+                        .filter(entities::entries::Column::Id.eq(current_id.clone()))
+                        .one(db)
+                        .await?;
+                    if let Some(related_entry) = related_entry {
+                        let entry_fields = entities::entry_fields::Entity::find()
+                            .filter(entities::entry_fields::Column::EntryId.eq(related_entry.id.clone()))
+                            .all(db)
+                            .await?;
+                        let field_ids: Vec<_> = entry_fields.iter().map(|ef| ef.field_id).collect();
+                        let fields_models = if field_ids.is_empty() {
+                            Vec::new()
+                        } else {
+                            entities::fields::Entity::find()
+                                .filter(entities::fields::Column::Id.is_in(field_ids))
+                                .all(db)
+                                .await?
+                        };
+                        let field_map: std::collections::HashMap<_, _> = fields_models.into_iter().map(|f| (f.id, f)).collect();
+                        let mut fields = serde_json::Map::new();
+                        for ef in &entry_fields {
+                            if let Some(field) = field_map.get(&ef.field_id) {
+                                if d > 1 && (field.data_type == DataTypes::Relation || field.data_type == DataTypes::RelationMany) {
+                                    fields.insert(field.name.clone(), JsonValue::String(ef.value.to_string()));
+                                } else {
+                                    fields.insert(field.name.clone(), ef.value.clone());
+                                }
+                            }
+                        }
+                        let mut obj = serde_json::Map::new();
+                        obj.insert("id".to_string(), JsonValue::String(related_entry.id.to_string()));
+                        obj.insert("fields".to_string(), JsonValue::Object(fields));
+                        result = JsonValue::Object(obj);
+                        let next = entry_fields.iter().find_map(|ef| {
+                            if let Some(field) = field_map.get(&ef.field_id) {
+                                if field.data_type == DataTypes::Relation {
+                                    return ef.value.as_str().map(|s| s.to_string());
+                                }
+                            }
+                            None
+                        });
+                        if let Some(next_id) = next {
+                            current_id = next_id;
+                        } else {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                    d -= 1;
+                }
+                arr.push(result);
+            }
+            Ok(JsonValue::Array(arr))
+        }
+        _ => Ok(ef.value.clone()),
+    }
+}
 
 pub struct EntriesApi;
 
@@ -202,11 +343,76 @@ impl EntriesApi {
                     poem::Error::from_string("Field not found", poem::http::StatusCode::BAD_REQUEST)
                 })?;
 
-            let ef = entities::entry_fields::ActiveModel {
-                entry_id: Set(entry.id.clone()),
-                field_id: Set(field.id.clone()),
-                value: Set(v.value.clone()),
-                ..Default::default()
+            let ef = match field.data_type {
+                DataTypes::Relation => {
+                    let value = v.value.as_str().ok_or_else(|| {
+                        poem::Error::from_string(
+                            "Relation field value must be a string",
+                            poem::http::StatusCode::BAD_REQUEST,
+                        )
+                    })?;
+
+                    let related_entry = entities::entries::Entity::find()
+                        .filter(entities::entries::Column::Indentifier.eq(value))
+                        .one(db.0)
+                        .await
+                        .map_err(InternalServerError)?
+                        .ok_or_else(|| {
+                            poem::Error::from_string(
+                                "Related entry not found",
+                                poem::http::StatusCode::BAD_REQUEST,
+                            )
+                        })?;
+
+                    entities::entry_fields::ActiveModel {
+                        entry_id: Set(entry.id.clone()),
+                        field_id: Set(field.id.clone()),
+                        value: Set(JsonValue::String(related_entry.id.to_string())),
+                        ..Default::default()
+                    }
+                }
+                DataTypes::RelationMany => {
+                    let arr = v.value.as_array().ok_or_else(|| {
+                        poem::Error::from_string(
+                            "RelationMany field value must be an array of strings",
+                            poem::http::StatusCode::BAD_REQUEST,
+                        )
+                    })?;
+
+                    let mut related: Vec<String> = Vec::new();
+                    for val in arr {
+                        let s = val.as_str().ok_or_else(|| {
+                            poem::Error::from_string(
+                                "RelationMany field value must be an array of strings",
+                                poem::http::StatusCode::BAD_REQUEST,
+                            )
+                        })?;
+                        let related_entries = entities::entries::Entity::find()
+                            .filter(entities::entries::Column::Indentifier.eq(s))
+                            .all(db.0)
+                            .await
+                            .map_err(InternalServerError)?;
+                        related = related_entries
+                            .into_iter()
+                            .map(|e| e.indentifier.to_string())
+                            .collect();
+                    }
+
+                    entities::entry_fields::ActiveModel {
+                        entry_id: Set(entry.id.clone()),
+                        field_id: Set(field.id.clone()),
+                        value: Set(JsonValue::Array(
+                            related.into_iter().map(JsonValue::String).collect(),
+                        )),
+                        ..Default::default()
+                    }
+                }
+                _ => entities::entry_fields::ActiveModel {
+                    entry_id: Set(entry.id.clone()),
+                    field_id: Set(field.id.clone()),
+                    value: Set(v.value.clone()),
+                    ..Default::default()
+                },
             };
 
             ef.insert(&trx).await.map_err(InternalServerError)?;
@@ -225,7 +431,9 @@ impl EntriesApi {
         &self,
         db: Data<&DatabaseConnection>,
         identifier: Path<String>,
+        depth: Query<Option<usize>>,
     ) -> Result<Json<EntryResponse>> {
+        let depth = depth.0.unwrap_or(1);
         let entries_with_fields = entities::entries::Entity::find()
             .filter(entities::entries::Column::Indentifier.eq(identifier.0.clone()))
             .find_with_related(entities::entry_fields::Entity)
@@ -262,10 +470,16 @@ impl EntriesApi {
         let mut fields = vec![];
         for ef in entry_fields {
             if let Some(field) = field_map.get(&ef.field_id) {
+                let value = resolve_related_value(db.0, field, &ef, depth).await.map_err(|e| {
+                    poem::Error::from_string(
+                        e.to_string(),
+                        poem::http::StatusCode::INTERNAL_SERVER_ERROR,
+                    )
+                })?;
                 fields.push(EntryFieldResponse {
                     field_id: ef.field_id.to_string(),
                     name: field.name.clone(),
-                    value: ef.value,
+                    value,
                     created_at: ef.created_at.and_utc(),
                 });
             }
@@ -398,9 +612,9 @@ impl EntriesApi {
         )))
     }
 
-    // Patch (partial update) an entry by id
+    // PATCH: update only the identifier of an entry
     #[oai(method = "patch", path = "/:id")]
-    async fn patch_entry(
+    async fn patch_entry_identifier(
         &self,
         claims: BearerAuthorization,
         db: Data<&DatabaseConnection>,
@@ -434,88 +648,91 @@ impl EntriesApi {
             return Ok(PatchEntryResponse::NotFound);
         };
 
-        // If nothing to update, return early
-        if req.identifier.is_none() && req.values.as_ref().map(|v| v.is_empty()).unwrap_or(true) {
-            return Ok(PatchEntryResponse::Updated(PlainText(entry.id.to_string())));
-        }
-
-        // Load collection fields for validation and lookup
-        let fields = entities::fields::Entity::find()
-            .filter(entities::fields::Column::CollectionId.eq(entry.collection_id.clone()))
-            .all(db.0)
-            .await
-            .map_err(InternalServerError)?;
-
-        let allowed: std::collections::HashSet<String> =
-            fields.iter().map(|f| f.name.clone()).collect();
-        let fields_map: std::collections::HashMap<String, entities::fields::Model> =
-            fields.into_iter().map(|f| (f.name.clone(), f)).collect();
-
-        // Validate provided values (if any)
-        if let Some(values) = &req.values {
-            let mut seen = std::collections::HashSet::new();
-            let mut duplicates: Vec<String> = Vec::new();
-            for v in values {
-                if !seen.insert(v.field_name.as_str()) {
-                    duplicates.push(v.field_name.clone());
-                }
-            }
-            if !duplicates.is_empty() {
-                return Ok(PatchEntryResponse::BadRequest(PlainText(format!(
-                    "Duplicate fields: {}",
-                    duplicates.join(", ")
-                ))));
-            }
-
-            let unknown: Vec<String> = values
-                .iter()
-                .filter(|v| !allowed.contains(v.field_name.as_str()))
-                .map(|v| v.field_name.clone())
-                .collect();
-            if !unknown.is_empty() {
-                return Ok(PatchEntryResponse::BadRequest(PlainText(format!(
-                    "Unknown fields: {}",
-                    unknown.join(", ")
-                ))));
-            }
-        }
-
-        let trx = db.0.begin().await.map_err(InternalServerError)?;
-
-        // Update identifier if provided
+        // Only update identifier
         if let Some(new_ident) = &req.identifier {
+            let trx = db.0.begin().await.map_err(InternalServerError)?;
             let mut am = entry.clone().into_active_model();
             am.indentifier = Set(new_ident.clone());
             am.update(&trx).await.map_err(InternalServerError)?;
+            trx.commit().await.map_err(InternalServerError)?;
         }
 
-        // Update/create entry_fields
-        if let Some(values) = &req.values {
-            for v in values {
-                let field = fields_map.get(&v.field_name).expect("validated above");
+        Ok(PatchEntryResponse::Updated(PlainText(entry.id.to_string())))
+    }
 
-                // Try to find existing entry_field
-                let ef_opt = entities::entry_fields::Entity::find()
-                    .filter(entities::entry_fields::Column::EntryId.eq(entry.id.clone()))
-                    .filter(entities::entry_fields::Column::FieldId.eq(field.id.clone()))
-                    .one(&trx)
-                    .await
-                    .map_err(InternalServerError)?;
+    // PUT: add or update a field value for an entry
+    #[oai(method = "put", path = "/:id/fields/:field_name")]
+    async fn put_entry_field(
+        &self,
+        claims: BearerAuthorization,
+        db: Data<&DatabaseConnection>,
+        id: Path<String>,
+        field_name: Path<String>,
+        req: Json<EntryValue>,
+    ) -> Result<PatchEntryResponse> {
+        if !claims.has_permission("update", "entry") {
+            return Err(poem::Error::from_string(
+                "Forbidden",
+                poem::http::StatusCode::FORBIDDEN,
+            ));
+        }
 
-                if let Some(existing) = ef_opt {
-                    let mut am = existing.into_active_model();
-                    am.value = Set(v.value.clone());
-                    am.update(&trx).await.map_err(InternalServerError)?;
-                } else {
-                    let new_ef = entities::entry_fields::ActiveModel {
-                        entry_id: Set(entry.id.clone()),
-                        field_id: Set(field.id.clone()),
-                        value: Set(v.value.clone()),
-                        ..Default::default()
-                    };
-                    new_ef.insert(&trx).await.map_err(InternalServerError)?;
-                }
+        let entry_id = match Uuid::from_str(&id.0) {
+            Ok(u) => u,
+            Err(_) => {
+                return Ok(PatchEntryResponse::BadRequest(PlainText(
+                    "Invalid UUID".into(),
+                )));
             }
+        };
+
+        let entry_opt = entities::entries::Entity::find_by_id(entry_id)
+            .one(db.0)
+            .await
+            .map_err(InternalServerError)?;
+
+        let entry = if let Some(e) = entry_opt {
+            e
+        } else {
+            return Ok(PatchEntryResponse::NotFound);
+        };
+
+        // Find the field by name in the entry's collection
+        let field_opt = entities::fields::Entity::find()
+            .filter(entities::fields::Column::CollectionId.eq(entry.collection_id.clone()))
+            .filter(entities::fields::Column::Name.eq(field_name.0.clone()))
+            .one(db.0)
+            .await
+            .map_err(InternalServerError)?;
+
+        let field = if let Some(f) = field_opt {
+            f
+        } else {
+            return Ok(PatchEntryResponse::BadRequest(PlainText("Field not found".to_string())));
+        };
+
+        let trx = db.0.begin().await.map_err(InternalServerError)?;
+
+        // Try to find existing entry_field
+        let ef_opt = entities::entry_fields::Entity::find()
+            .filter(entities::entry_fields::Column::EntryId.eq(entry.id.clone()))
+            .filter(entities::entry_fields::Column::FieldId.eq(field.id.clone()))
+            .one(&trx)
+            .await
+            .map_err(InternalServerError)?;
+
+        if let Some(existing) = ef_opt {
+            let mut am = existing.into_active_model();
+            am.value = Set(req.value.clone());
+            am.update(&trx).await.map_err(InternalServerError)?;
+        } else {
+            let new_ef = entities::entry_fields::ActiveModel {
+                entry_id: Set(entry.id.clone()),
+                field_id: Set(field.id.clone()),
+                value: Set(req.value.clone()),
+                ..Default::default()
+            };
+            new_ef.insert(&trx).await.map_err(InternalServerError)?;
         }
 
         trx.commit().await.map_err(InternalServerError)?;
@@ -523,13 +740,17 @@ impl EntriesApi {
         Ok(PatchEntryResponse::Updated(PlainText(entry.id.to_string())))
     }
 
+
+
     // Get multiple entries by identifiers (batch)
     #[oai(method = "post", path = "/batch")]
     async fn batch_get_entries(
         &self,
         db: Data<&DatabaseConnection>,
         ids: Json<Vec<String>>,
+        depth: Query<Option<usize>>
     ) -> Result<Json<Vec<EntryResponse>>> {
+        let depth = depth.0.unwrap_or(1);
         let identifiers = ids.0;
         if identifiers.is_empty() {
             return Ok(Json(Vec::new()));
@@ -575,10 +796,16 @@ impl EntriesApi {
             let mut fields: Vec<EntryFieldResponse> = Vec::new();
             for ef in entry_fields {
                 if let Some(field) = field_map.get(&ef.field_id) {
+                    let value = resolve_related_value(db.0, field, &ef, depth).await.map_err(|e| {
+                        poem::Error::from_string(
+                            e.to_string(),
+                            poem::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        )
+                    })?;
                     fields.push(EntryFieldResponse {
                         field_id: ef.field_id.to_string(),
                         name: field.name.clone(),
-                        value: ef.value,
+                        value: value,
                         created_at: ef.created_at.and_utc(),
                     });
                 }
