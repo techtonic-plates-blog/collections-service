@@ -23,7 +23,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - name: posts-service
+          - name: collections-service
             dockerfile: container/Containerfile
             suffix: ""
           - name: entities

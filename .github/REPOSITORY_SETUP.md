@@ -40,20 +40,20 @@ By default, packages published to GHCR inherit the repository's visibility:
 If you want public packages from a private repository:
 
 1. Navigate to the package page: `https://github.com/orgs/techtonic-plates-blog/packages`
-2. Select the package (e.g., `posts-service`)
+2. Select the package (e.g., `collections-service`)
 3. Go to **Package settings**
 4. Change visibility to **Public**
 
-## postsentication for Container Access
+## collectionsentication for Container Access
 
 ### Public Packages
-No postsentication required for pulling public packages:
+No collectionsentication required for pulling public packages:
 ```bash
-docker pull ghcr.io/techtonic-plates-blog/posts-service:latest
+docker pull ghcr.io/techtonic-plates-blog/collections-service:latest
 ```
 
 ### Private Packages
-Requires postsentication with a Personal Access Token (PAT):
+Requires collectionsentication with a Personal Access Token (PAT):
 
 1. Create a PAT with `read:packages` scope
 2. Login to GHCR:
@@ -62,7 +62,7 @@ echo $PAT | docker login ghcr.io -u USERNAME --password-stdin
 ```
 3. Pull the package:
 ```bash
-docker pull ghcr.io/techtonic-plates-blog/posts-service:latest
+docker pull ghcr.io/techtonic-plates-blog/collections-service:latest
 ```
 
 ## Branch Protection (Recommended)
@@ -78,7 +78,7 @@ Add protection rules for the `main` branch:
 
 ## Secrets Management
 
-The workflows use the built-in `GITHUB_TOKEN`, so no additional secrets are required. However, if you need custom postsentication:
+The workflows use the built-in `GITHUB_TOKEN`, so no additional secrets are required. However, if you need custom collectionsentication:
 
 Navigate to: **Settings → Secrets and variables → Actions**
 
@@ -98,12 +98,12 @@ ERROR: permission denied: write_package
 
 ### Package Not Found
 ```
-ERROR: pull access denied for ghcr.io/techtonic-plates-blog/posts-service
+ERROR: pull access denied for ghcr.io/techtonic-plates-blog/collections-service
 ```
 
 **Solutions**:
 1. Check package visibility settings
-2. Verify postsentication (for private packages)
+2. Verify collectionsentication (for private packages)
 3. Ensure package was actually published
 
 ### Build Failures

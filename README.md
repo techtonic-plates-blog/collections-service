@@ -1,4 +1,4 @@
-# Posts service
+# Collections service
 
 This is the microservice for handling collections in the Thechtonic plates cms.
 

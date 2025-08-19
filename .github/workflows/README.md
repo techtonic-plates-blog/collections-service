@@ -12,10 +12,10 @@ This directory contains GitHub Actions workflows for building and publishing Doc
 
 **Description:**
 Builds and publishes all four container images to GHCR:
-- `ghcr.io/techtonic-plates-blog/posts-service:latest` (main posts service)
-- `ghcr.io/techtonic-plates-blog/posts-service-entities:latest` (entities generator)
-- `ghcr.io/techtonic-plates-blog/posts-service-migration:latest` (database migrations)
-- `ghcr.io/techtonic-plates-blog/posts-service-terraform:latest` (terraform operations)
+- `ghcr.io/techtonic-plates-blog/collections-service:latest` (main collections service)
+- `ghcr.io/techtonic-plates-blog/collections-service-entities:latest` (entities generator)
+- `ghcr.io/techtonic-plates-blog/collections-service-migration:latest` (database migrations)
+- `ghcr.io/techtonic-plates-blog/collections-service-terraform:latest` (terraform operations)
 
 **Tags:**
 - `latest` - for main branch pushes
@@ -50,12 +50,12 @@ Tests that all Docker builds complete successfully without pushing to registry. 
 
 | Container | Dockerfile | Purpose | Registry Tag Suffix |
 |-----------|------------|---------|-------------------|
-| posts Service | `container/Containerfile` | Main postsentication service | (none) |
+| collections Service | `container/Containerfile` | Main collectionsentication service | (none) |
 | Entities | `container/Containerfile.entities` | SeaORM entity generator | `-entities` |
 | Migration | `container/Containerfile.migration` | Database migration runner | `-migration` |
 | Terraform | `container/Containerfile.terraform` | Infrastructure management | `-terraform` |
 
-## Registry postsentication
+## Registry collectionsentication
 
 The workflows use the built-in `GITHUB_TOKEN` with `packages: write` permission to push to GHCR. No additional secrets are required.
 
@@ -69,26 +69,26 @@ All workflows use GitHub Actions cache to speed up builds:
 
 ### Pulling Images
 ```bash
-# Pull the main posts service
-docker pull ghcr.io/techtonic-plates-blog/posts-service:latest
+# Pull the main collections service
+docker pull ghcr.io/techtonic-plates-blog/collections-service:latest
 
 # Pull the migration runner
-docker pull ghcr.io/techtonic-plates-blog/posts-service-migration:latest
+docker pull ghcr.io/techtonic-plates-blog/collections-service-migration:latest
 
 # Pull specific version
-docker pull ghcr.io/techtonic-plates-blog/posts-service:v1.0.0
+docker pull ghcr.io/techtonic-plates-blog/collections-service:v1.0.0
 ```
 
 ### Using in Docker Compose
 ```yaml
 version: '3.8'
 services:
-  posts-service:
-    image: ghcr.io/techtonic-plates-blog/posts-service:latest
+  collections-service:
+    image: ghcr.io/techtonic-plates-blog/collections-service:latest
     # ... other config
   
   migration:
-    image: ghcr.io/techtonic-plates-blog/posts-service-migration:latest
+    image: ghcr.io/techtonic-plates-blog/collections-service-migration:latest
     # ... other config
 ```
 
@@ -97,13 +97,13 @@ services:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: posts-service
+  name: collections-service
 spec:
   template:
     spec:
       containers:
-      - name: posts-service
-        image: ghcr.io/techtonic-plates-blog/posts-service:latest
+      - name: collections-service
+        image: ghcr.io/techtonic-plates-blog/collections-service:latest
         # ... other config
 ```
 

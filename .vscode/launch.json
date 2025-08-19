@@ -8,15 +8,15 @@
         {
             "type": "lldb",
             "request": "launch",
-            "name": "Debug executable 'techtonic-plates-posts-service'",
+            "name": "Debug executable 'techtonic-plates-collections-service'",
             "cargo": {
                 "args": [
                     "build",
-                    "--bin=techtonic-plates-posts-service",
-                    "--package=techtonic-plates-posts-service"
+                    "--bin=techtonic-plates-collections-service",
+                    "--package=techtonic-plates-collections-service"
                 ],
                 "filter": {
-                    "name": "techtonic-plates-posts-service",
+                    "name": "techtonic-plates-collections-service",
                     "kind": "bin"
                 }
             },
@@ -26,16 +26,16 @@
         {
             "type": "lldb",
             "request": "launch",
-            "name": "Debug unit tests in executable 'techtonic-plates-posts-service'",
+            "name": "Debug unit tests in executable 'techtonic-plates-collections-service'",
             "cargo": {
                 "args": [
                     "test",
                     "--no-run",
-                    "--bin=techtonic-plates-posts-service",
-                    "--package=techtonic-plates-posts-service"
+                    "--bin=techtonic-plates-collections-service",
+                    "--package=techtonic-plates-collections-service"
                 ],
                 "filter": {
-                    "name": "techtonic-plates-posts-service",
+                    "name": "techtonic-plates-collections-service",
                     "kind": "bin"
                 }
             },

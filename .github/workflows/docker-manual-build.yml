@@ -8,10 +8,10 @@ on:
       container:
         description: 'Container to build'
         required: true
-        default: 'posts-service'
+        default: 'collections-service'
         type: choice
         options:
-          - posts-service
+          - collections-service
           - entities
           - migration
           - all
@@ -56,7 +56,7 @@ jobs:
         id: config
         run: |
           case "${{ github.event.inputs.container }}" in
-            "posts-service")
+            "collections-service")
               echo "dockerfile=container/Containerfile" >> $GITHUB_OUTPUT
               echo "suffix=" >> $GITHUB_OUTPUT
               ;;
@@ -104,7 +104,7 @@ jobs:
     strategy:
       matrix:
         include:
-          - name: posts-service
+          - name: collections-service
             dockerfile: container/Containerfile
             suffix: ""
           - name: entities
