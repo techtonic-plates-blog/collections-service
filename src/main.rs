@@ -7,9 +7,9 @@ use crate::setup::SetupResult;
 
 mod auth;
 mod config;
-mod connections;
 mod routes;
 mod setup;
+mod helpers;
 
 #[tokio::main]
 async fn main() -> Result<(), std::io::Error> {
