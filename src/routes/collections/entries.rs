@@ -1,7 +1,7 @@
 use std::str::FromStr;
 
 use crate::auth::BearerAuthorization;
-use crate::helpers::entry_helpers::{get_model_and_value, delete_existing_field_values, create_entry_field_value, get_entry_field_value };
+use crate::helpers::entry_helpers::{delete_existing_field_values, create_entry_field_value, get_entry_field_value };
 use poem::{Result, error::InternalServerError, web::Data};
 use poem_openapi::{
     ApiResponse, Enum, Object, OpenApi,
@@ -253,7 +253,7 @@ impl EntriesApi {
             return Ok(ListEntriesResponse::NotFound);
         };
 
-        let mut query = entities::entries::Entity::find()
+        let query = entities::entries::Entity::find()
             .filter(entities::entries::Column::CollectionId.eq(collection.id));
 
         let entries = query

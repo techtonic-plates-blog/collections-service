@@ -1,15 +1,15 @@
-use chrono::{DateTime, Utc};
+use chrono::{Utc};
 use entities::sea_orm_active_enums::DataTypes;
 use poem::{Result, error::InternalServerError};
-
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseConnection,
-    EntityTrait, QueryFilter, Related, Select,
+    EntityTrait, FromQueryResult, QueryFilter, Related, Select, Statement,
 };
 use serde::Serialize;
 use typst_as_lib::TypstEngine;
 use uuid::Uuid;
 
+#[macro_export]
 macro_rules! get_value_entity {
     (Text) => {
         entities::entry_text_values::Entity
@@ -39,6 +39,8 @@ macro_rules! get_value_entity {
         entities::entry_object_values::Entity
     };
 }
+
+#[macro_export]
 macro_rules! get_value_column {
     (Text) => {
         entities::entry_text_values::Column
@@ -69,70 +71,31 @@ macro_rules! get_value_column {
     };
 }
 
-macro_rules! get_value_active_model {
-    (Text) => {
-        entities::entry_text_values::ActiveModel
-    };
-    (TypstText) => {
-        entities::entry_typst_text_values::ActiveModel
-    };
-    (Boolean) => {
-        entities::entry_boolean_values::ActiveModel
-    };
-    (Number) => {
-        entities::entry_number_values::ActiveModel
-    };
-    (Relation) => {
-        entities::entry_relation_values::ActiveModel
-    };
-    (DateTime) => {
-        entities::entry_date_time_values::ActiveModel
-    };
-    (TextList) => {
-        entities::entry_text_list_values::ActiveModel
-    };
-    (NumberList) => {
-        entities::entry_number_list_values::ActiveModel
-    };
-    (Object) => {
-        entities::entry_object_values::ActiveModel
-    };
-}
 
-macro_rules! create_simple_value {
-    ($trx:expr, $entry_id:expr, $field_model:expr, $value:expr, $type:ident, $rust_type:ty) => {{
-        let v: $rust_type = serde_json::from_value($value.clone()).map_err(|_| {
-            poem::Error::from_string(
-                concat!("Invalid ", stringify!($type), " format"),
-                poem::http::StatusCode::BAD_REQUEST,
-            )
-        })?;
-        
-        let mut model = <get_value_active_model!($type) as ActiveModelTrait>::default();
-        model.entry_id = Set($entry_id.clone());
-        model.field_id = Set($field_model.id);
-        model.value = Set(Some(v));
-        model.insert($trx).await.map_err(InternalServerError)?;
 
-        Ok(())
-    }};
+fn model_name_from_data_type(data_type: &DataTypes) -> &'static str {
+    match data_type {
+        DataTypes::Text => "entry_text_values",
+        DataTypes::TypstText => "entry_typst_text_values",
+        DataTypes::Boolean => "entry_boolean_values",
+        DataTypes::Number => "entry_number_values",
+        DataTypes::Relation => "entry_relation_values",
+        DataTypes::DateTime => "entry_date_time_values",
+        DataTypes::TextList => "entry_text_list_values",
+        DataTypes::NumberList => "entry_number_list_values",
+        DataTypes::Object => "entry_object_values",
+    }
 }
 
 pub async fn create_entry_field_value(
-    trx: &sea_orm::DatabaseTransaction,
+    db: &impl ConnectionTrait,
     entry_id: &Uuid,
     field_model: &entities::fields::Model,
     value: &serde_json::Value,
 ) -> Result<(), poem::Error> {
     use entities::sea_orm_active_enums::DataTypes;
-    
+
     match field_model.data_type {
-        DataTypes::Text => create_simple_value!(trx, entry_id, field_model, value, Text, String),
-        DataTypes::Boolean => create_simple_value!(trx, entry_id, field_model, value, Boolean, bool),
-        DataTypes::Number => create_simple_value!(trx, entry_id, field_model, value, Number, f64),
-        DataTypes::TextList => create_simple_value!(trx, entry_id, field_model, value, TextList, Vec<String>),
-        DataTypes::NumberList => create_simple_value!(trx, entry_id, field_model, value, NumberList, Vec<f64>),
-        
         DataTypes::TypstText => {
             let raw: String = serde_json::from_value(value.clone()).map_err(|_| {
                 poem::Error::from_string(
@@ -140,66 +103,50 @@ pub async fn create_entry_field_value(
                     poem::http::StatusCode::BAD_REQUEST,
                 )
             })?;
-            
+
             let rendered = compile_typst_text(&raw)?;
-            
-           entities::entry_typst_text_values::ActiveModel {
+
+            entities::entry_typst_text_values::ActiveModel {
                 entry_id: Set(entry_id.clone()),
                 field_id: Set(field_model.id),
                 raw: Set(raw),
                 rendered: Set(rendered),
                 ..Default::default()
             }
-            .insert(trx)
+            .insert(db)
             .await
             .map_err(InternalServerError)?;
-            
+
             Ok(())
         }
-        
         DataTypes::Relation => {
-            let to_entry_ids: Vec<String> = serde_json::from_value(value.clone()).map_err(|_| {
-                poem::Error::from_string(
-                    "Invalid relation format",
-                    poem::http::StatusCode::BAD_REQUEST,
-                )
-            })?;
-            
-            create_relation(trx, entry_id, field_model.id, &to_entry_ids).await
+            let to_entry_ids: Vec<String> =
+                serde_json::from_value(value.clone()).map_err(|_| {
+                    poem::Error::from_string(
+                        "Invalid relation format",
+                        poem::http::StatusCode::BAD_REQUEST,
+                    )
+                })?;
+
+            create_relation(db, entry_id, field_model.id, &to_entry_ids).await
         }
-        
-        DataTypes::DateTime => {
-            let date: DateTime<Utc> = serde_json::from_value(value.clone()).map_err(|_| {
-                poem::Error::from_string(
-                    "Invalid date format",
-                    poem::http::StatusCode::BAD_REQUEST,
-                )
-            })?;
-            
-            entities::entry_date_time_values::ActiveModel {
-                entry_id: Set(entry_id.clone()),
-                field_id: Set(field_model.id),
-                value: Set(Some(date.naive_utc())),
-                ..Default::default()
-            }
-            .insert(trx)
-            .await
-            .map_err(InternalServerError)?;
-            
-            Ok(())
-        }
-        
-        DataTypes::Object => {
-            entities::entry_object_values::ActiveModel {
-                entry_id: Set(entry_id.clone()),
-                field_id: Set(field_model.id),
-                value: Set(value.clone()),
-                ..Default::default()
-            }
-            .insert(trx)
-            .await
-            .map_err(InternalServerError)?;
-            
+
+        _ => {
+            let sql = format!(
+                "INSERT INTO {} (entry_id, field_id, created_at, value) VALUES ($1, $2, $3, $4)",
+                model_name_from_data_type(&field_model.data_type)
+            );
+            let statement = Statement::from_sql_and_values(
+                db.get_database_backend(),
+                sql,
+                vec![
+                    sea_orm::Value::from(entry_id.clone()),
+                    field_model.id.into(),
+                    sea_orm::Value::from(Utc::now()),
+                    sea_orm::Value::from(value.clone()),
+                ],
+            );
+            db.execute(statement).await.map_err(InternalServerError)?;
             Ok(())
         }
     }
@@ -241,46 +188,6 @@ pub async fn get_entry_field_value(
     field: &entities::fields::Model,
 ) -> Result<serde_json::Value, poem::Error> {
     match field.data_type {
-        DataTypes::Text => get_model_and_value(
-            db,
-            <get_value_entity!(Text)>::find()
-                .filter(<get_value_column!(Text)>::EntryId.eq(entry.id.clone()))
-                .filter(<get_value_column!(Text)>::FieldId.eq(field.id)),
-        )
-        .await
-        .map_err(|e| {
-            poem::Error::from_string(e.to_string(), poem::http::StatusCode::INTERNAL_SERVER_ERROR)
-        }),
-        DataTypes::TypstText => get_model_and_value(
-            db,
-            <get_value_entity!(TypstText)>::find()
-                .filter(<get_value_column!(TypstText)>::EntryId.eq(entry.id.clone()))
-                .filter(<get_value_column!(TypstText)>::FieldId.eq(field.id)),
-        )
-        .await
-        .map_err(|e| {
-            poem::Error::from_string(e.to_string(), poem::http::StatusCode::INTERNAL_SERVER_ERROR)
-        }),
-        DataTypes::Boolean => get_model_and_value(
-            db,
-            <get_value_entity!(Boolean)>::find()
-                .filter(<get_value_column!(Boolean)>::EntryId.eq(entry.id.clone()))
-                .filter(<get_value_column!(Boolean)>::FieldId.eq(field.id)),
-        )
-        .await
-        .map_err(|e| {
-            poem::Error::from_string(e.to_string(), poem::http::StatusCode::INTERNAL_SERVER_ERROR)
-        }),
-        DataTypes::Number => get_model_and_value(
-            db,
-            <get_value_entity!(Number)>::find()
-                .filter(<get_value_column!(Number)>::EntryId.eq(entry.id.clone()))
-                .filter(<get_value_column!(Number)>::FieldId.eq(field.id)),
-        )
-        .await
-        .map_err(|e| {
-            poem::Error::from_string(e.to_string(), poem::http::StatusCode::INTERNAL_SERVER_ERROR)
-        }),
         DataTypes::Relation => get_model_and_value(
             db,
             <get_value_entity!(Relation)>::find()
@@ -291,49 +198,28 @@ pub async fn get_entry_field_value(
         .map_err(|e| {
             poem::Error::from_string(e.to_string(), poem::http::StatusCode::INTERNAL_SERVER_ERROR)
         }),
-        DataTypes::DateTime => get_model_and_value(
-            db,
-            <get_value_entity!(DateTime)>::find()
-                .filter(<get_value_column!(DateTime)>::EntryId.eq(entry.id.clone()))
-                .filter(<get_value_column!(DateTime)>::FieldId.eq(field.id)),
-        )
-        .await
-        .map_err(|e| {
-            poem::Error::from_string(e.to_string(), poem::http::StatusCode::INTERNAL_SERVER_ERROR)
-        }),
-        DataTypes::TextList => get_model_and_value(
-            db,
-            <get_value_entity!(TextList)>::find()
-                .filter(<get_value_column!(TextList)>::EntryId.eq(entry.id.clone()))
-                .filter(<get_value_column!(TextList)>::FieldId.eq(field.id)),
-        )
-        .await
-        .map_err(|e| {
-            poem::Error::from_string(e.to_string(), poem::http::StatusCode::INTERNAL_SERVER_ERROR)
-        }),
-        DataTypes::NumberList => get_model_and_value(
-            db,
-            <get_value_entity!(NumberList)>::find()
-                .filter(<get_value_column!(NumberList)>::EntryId.eq(entry.id.clone()))
-                .filter(<get_value_column!(NumberList)>::FieldId.eq(field.id)),
-        )
-        .await
-        .map_err(|e| {
-            poem::Error::from_string(e.to_string(), poem::http::StatusCode::INTERNAL_SERVER_ERROR)
-        }),
-        DataTypes::Object => get_model_and_value(
-            db,
-            <get_value_entity!(Object)>::find()
-                .filter(<get_value_column!(Object)>::EntryId.eq(entry.id.clone()))
-                .filter(<get_value_column!(Object)>::FieldId.eq(field.id)),
-        )
-        .await
-        .map_err(|e| {
-            poem::Error::from_string(e.to_string(), poem::http::StatusCode::INTERNAL_SERVER_ERROR)
-        }),
+        _ => {
+            let table = model_name_from_data_type(&field.data_type);
+            let stmt = Statement::from_sql_and_values(
+                db.get_database_backend(),
+                format!(
+                    "SELECT v.*, f.name as field_name FROM {} v LEFT JOIN fields f ON v.field_id = f.id WHERE v.entry_id = $1 AND v.field_id = $2",
+                    table
+                ),
+                vec![sea_orm::Value::from(entry.id.clone()), field.id.into()],
+            );
+            let res = sea_orm::JsonValue::find_by_statement(stmt)
+                .one(db)
+                .await
+                .map_err(InternalServerError)?;
+            if let Some(v) = res {
+                Ok(v)
+            } else {
+                Ok(serde_json::Value::Null)
+            }
+        }
     }
 }
-
 
 /// Deletes all existing values for a specific field of an entry
 pub async fn delete_existing_field_values(
@@ -341,72 +227,16 @@ pub async fn delete_existing_field_values(
     field: &entities::fields::Model,
     entry_id: &Uuid,
 ) -> Result<(), poem::Error> {
-    match field.data_type {
-        DataTypes::Text => {
-            <get_value_entity!(Text)>::delete_many()
-                .filter(<get_value_column!(Text)>::EntryId.eq(entry_id.clone()))
-                .filter(<get_value_column!(Text)>::FieldId.eq(field.id))
-                .exec(trx)
-                .await
-        }
-        DataTypes::TypstText => {
-            <get_value_entity!(TypstText)>::delete_many()
-                .filter(<get_value_column!(TypstText)>::EntryId.eq(entry_id.clone()))
-                .filter(<get_value_column!(TypstText)>::FieldId.eq(field.id))
-                .exec(trx)
-                .await
-        }
-        DataTypes::Boolean => {
-            <get_value_entity!(Boolean)>::delete_many()
-                .filter(<get_value_column!(Boolean)>::EntryId.eq(entry_id.clone()))
-                .filter(<get_value_column!(Boolean)>::FieldId.eq(field.id))
-                .exec(trx)
-                .await
-        }
-        DataTypes::Number => {
-            <get_value_entity!(Number)>::delete_many()
-                .filter(<get_value_column!(Number)>::EntryId.eq(entry_id.clone()))
-                .filter(<get_value_column!(Number)>::FieldId.eq(field.id))
-                .exec(trx)
-                .await
-        }
-        DataTypes::Relation => {
-            <get_value_entity!(Relation)>::delete_many()
-                .filter(<get_value_column!(Relation)>::FromEntryId.eq(entry_id.clone()))
-                .filter(<get_value_column!(Relation)>::FieldId.eq(field.id))
-                .exec(trx)
-                .await
-        }
-        DataTypes::DateTime => {
-            <get_value_entity!(DateTime)>::delete_many()
-                .filter(<get_value_column!(DateTime)>::EntryId.eq(entry_id.clone()))
-                .filter(<get_value_column!(DateTime)>::FieldId.eq(field.id))
-                .exec(trx)
-                .await
-        }
-        DataTypes::TextList => {
-            <get_value_entity!(TextList)>::delete_many()
-                .filter(<get_value_column!(TextList)>::EntryId.eq(entry_id.clone()))
-                .filter(<get_value_column!(TextList)>::FieldId.eq(field.id))
-                .exec(trx)
-                .await
-        }
-        DataTypes::NumberList => {
-            <get_value_entity!(NumberList)>::delete_many()
-                .filter(<get_value_column!(NumberList)>::EntryId.eq(entry_id.clone()))
-                .filter(<get_value_column!(NumberList)>::FieldId.eq(field.id))
-                .exec(trx)
-                .await
-        }
-        DataTypes::Object => {
-            <get_value_entity!(Object)>::delete_many()
-                .filter(<get_value_column!(Object)>::EntryId.eq(entry_id.clone()))
-                .filter(<get_value_column!(Object)>::FieldId.eq(field.id))
-                .exec(trx)
-                .await
-        }
-    }
-    .map_err(InternalServerError)?;
+    let table = model_name_from_data_type(&field.data_type);
+    let stmt = Statement::from_sql_and_values(
+        trx.get_database_backend(),
+        format!(
+            "DELETE FROM {} WHERE entry_id = $1 AND field_id = $2",
+            table
+        ),
+        vec![sea_orm::Value::from(entry_id.clone()), field.id.into()],
+    );
+    trx.execute(stmt).await.map_err(InternalServerError)?;
 
     Ok(())
 }
